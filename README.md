@@ -9,6 +9,7 @@ Works on its own, and matches Casters of Azeroth, Roads of Azeroth and Scrum of 
 - **Fight history**: every fight is saved when it ends (solo, party or raid), with your spells and everyone's share.
 - **Statistics** (`/doa`): your fights with average and best DPS, the DPS curve of one fight, the trend of your last 30 fights, your spells or the group's share.
 - **For the bestiary** (Azeroth Markets): each fight also keeps the level and type of the enemy, every NPC you targeted (name, level, type, died), whether your first target died, your lowest and last health, whether you died and the XP the fight gave. Other players' names are never kept.
+- **UI scale**: follows the one UI scale of all Addons of Azeroth, like ElvUI's: the slider "UI scale (all Addons of Azeroth)" in Casters of Azeroth (General, 60%-150%); without Casters, the same choice on this add-on's own settings page. Windows stay where they are when the scale changes.
 
 ## Commands
 
