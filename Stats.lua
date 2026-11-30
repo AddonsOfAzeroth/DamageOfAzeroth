@@ -682,6 +682,8 @@ function ST:Build()
 	local f = CreateFrame("Frame", "DamageOfAzerothStats", UIParent, "BackdropTemplate")
 	S:Backdrop(f, 0.95)
 	f:SetSize(W, HGT)
+	-- the UI scale; after a change the new spot is saved
+	S:Scaled(f, nil, function(fr) DoA.char.points.stats = S:PointOf(fr) end)
 	local pt = DoA.char.points.stats -- where you left it
 	if type(pt) == "table" and pt[1] then f:SetPoint(pt[1], UIParent, pt[3], pt[4], pt[5]) else f:SetPoint("CENTER") end
 	f:SetFrameStrata("HIGH")

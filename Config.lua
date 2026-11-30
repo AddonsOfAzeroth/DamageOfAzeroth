@@ -42,6 +42,15 @@ function C.Build(p)
 			DoA:Print(L["Saved fights deleted."])
 		end)
 	end, 180)
+	p:Gap()
+	if S:ScaleFromCasters() then
+		p:Note(L["UI scale (all Addons of Azeroth)"] .. ": " .. L["Set in Casters of Azeroth (General)"])
+	else
+		p:Choice(L["UI scale (all Addons of Azeroth)"], function() return S:ScaleChoices(S:UIScale()) end,
+			function() return S:UIScale() end,
+			function(v) DoA.db.uiScale = v DoA:Fire("SETTINGS", "scale") end)
+		p:Note(L["Like ElvUI's UI scale: every window and bar of our add-ons follows it."])
+	end
 end
 
 ---------------------------------------------------------------------------
@@ -90,21 +99,25 @@ function Page:Check(label, tip, get, set)
 end
 
 -- a button that steps through the options
+-- (opts may be a function returning the list; a long label pushes the button right)
 function Page:Choice(label, opts, get, set)
 	local t = S:Font(self.frame, 12)
 	t:SetPoint("TOPLEFT", 16, self.y - 4)
 	t:SetText(label)
+	local function list() return type(opts) == "function" and opts() or opts end
+	local sw = t:GetStringWidth()
+	if type(sw) ~= "number" then sw = 0 end
 	local b
 	local function paint()
 		local cur = get()
-		for _, o in ipairs(opts) do if o[1] == cur then b.text:SetText(o[2] .. "  >") end end
+		for _, o in ipairs(list()) do if o[1] == cur then b.text:SetText(o[2] .. "  >") end end
 	end
 	b = self:Button("", function()
-		local cur, i = get(), 1
-		for k, o in ipairs(opts) do if o[1] == cur then i = k end end
-		set(opts[i % #opts + 1][1])
+		local l, cur, i = list(), get(), 1
+		for k, o in ipairs(l) do if o[1] == cur then i = k end end
+		set(l[i % #l + 1][1])
 		paint()
-	end, 160, 180)
+	end, 160, math.max(180, 16 + math.ceil(sw) + 12))
 	paint()
 end
 

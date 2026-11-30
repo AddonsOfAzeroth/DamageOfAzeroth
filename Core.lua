@@ -40,6 +40,7 @@ local accountDefaults = {
 	language = "auto",
 	font = "roboto",
 	fontOutline = false,
+	uiScale = 1, -- own UI scale, used when Casters of Azeroth is not loaded
 }
 
 DoA.SCHEMA = 1
