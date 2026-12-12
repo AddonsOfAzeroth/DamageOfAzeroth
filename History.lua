@@ -128,6 +128,129 @@ local function noteHealth()
 	if hp and (not fight.hpMin or hp < fight.hpMin) then fight.hpMin = hp end
 end
 
+---------------------------------------------------------------------------
+-- For the analysis afterwards: your mana, your group (by unit, never by
+-- name: class, level, role, health and mana per second, aggro, deaths), the
+-- mana cost and the target of each cast, casts that were broken off, and
+-- every other kind Blizzard's meter offers (damage taken, absorbs, ...).
+-- Plain unit functions only; a value the client hides is kept as false.
+---------------------------------------------------------------------------
+local UNITS = { "player", "party1", "party2", "party3", "party4" }
+local MANA = Enum and Enum.PowerType and Enum.PowerType.Mana or 0
+
+local function num(v) v = Safe(v, nil) return type(v) == "number" and v or nil end
+
+-- a unit's health and mana in percent (one decimal for health), or nil
+local function pct(cur, max)
+	cur, max = num(cur), num(max)
+	if cur and max and max > 0 then return math.floor(cur / max * 1000 + 0.5) / 10 end
+end
+local function unitHp(u) return UnitHealth and pct(UnitHealth(u), UnitHealthMax(u)) end
+local function unitMp(u)
+	if not (UnitPower and UnitPowerMax) then return end
+	if UnitPowerType and num(UnitPowerType(u)) ~= MANA then return end
+	return pct(UnitPower(u, MANA), UnitPowerMax(u, MANA))
+end
+
+-- your mana: amount and maximum
+local function manaNow()
+	if not (UnitPower and UnitPowerMax) then return end
+	local p, m = num(UnitPower("player", MANA)), num(UnitPowerMax("player", MANA))
+	if p and m and m > 0 then return p, m end
+end
+
+local function exists(u) return UnitExists and Safe(UnitExists(u), false) == true end
+
+-- the group at the start of the fight
+local function partySnapshot()
+	local out = {}
+	for _, u in ipairs(UNITS) do
+		if exists(u) then
+			local class = UnitClass and Safe(select(2, UnitClass(u)), nil)
+			out[u] = {
+				class = type(class) == "string" and class or nil,
+				level = UnitLevel and num(UnitLevel(u)) or nil,
+				role = UnitGroupRolesAssigned and Safe(UnitGroupRolesAssigned(u), nil) or nil,
+				hpMax = UnitHealthMax and num(UnitHealthMax(u)) or nil,
+				hp0 = unitHp(u), mp0 = unitMp(u),
+				hp = {}, mp = {}, aggro = 0,
+			}
+		end
+	end
+	return out
+end
+
+-- every second: health, mana, aggro and death of each group member
+local function noteParty()
+	if not (fight and fight.party) then return end
+	for u, e in pairs(fight.party) do
+		local n = #e.hp + 1
+		if exists(u) then
+			local hp, mp = unitHp(u), unitMp(u)
+			e.hp[n] = hp or false
+			e.mp[n] = mp or false
+			if hp and (not e.hpMin or hp < e.hpMin) then e.hpMin = hp end
+			if UnitThreatSituation then
+				local th = num(UnitThreatSituation(u))
+				if th and th >= 2 then e.aggro = e.aggro + 1 end -- has aggro on something
+			end
+			if UnitIsDeadOrGhost and Safe(UnitIsDeadOrGhost(u), false) == true and not e.died then e.died = n end
+		else
+			e.hp[n], e.mp[n] = false, false
+		end
+	end
+end
+
+-- every second: your mana
+local function noteMana()
+	if not fight then return end
+	local p = manaNow()
+	fight.manaTl[#fight.manaTl + 1] = p or false
+	if p and (not fight.manaMin or p < fight.manaMin) then fight.manaMin = p end
+end
+
+-- the unit a cast went to, from the name the client gives (players by unit only)
+local function unitByName(n)
+	n = Safe(n, nil)
+	if type(n) ~= "string" or n == "" then return end
+	n = n:match("^[^%-]+")
+	for _, u in ipairs(UNITS) do
+		if exists(u) and Safe(UnitName(u), nil) == n then return u end
+	end
+	if exists("target") and Safe(UnitName("target"), nil) == n and Safe(UnitIsPlayer("target"), true) == false then
+		return "npc"
+	end
+	return "other"
+end
+
+local function manaCost(id)
+	local get = C_Spell and C_Spell.GetSpellPowerCost or GetSpellPowerCost
+	if not get then return end
+	local ok, costs = pcall(get, id)
+	if not (ok and Open(costs)) then return end
+	for _, c in ipairs(costs) do
+		if Open(c) and num(c.type) == MANA then return num(c.cost) end
+	end
+end
+
+-- your stats when the fight starts (out of combat they are readable)
+local function myStats()
+	local s = {}
+	if UnitStat then
+		s.int = num(select(2, UnitStat("player", 4)))
+		s.spi = num(select(2, UnitStat("player", 5)))
+	end
+	if GetManaRegen then
+		local base, casting = GetManaRegen()
+		s.regen, s.regenCasting = num(base), num(casting)
+	end
+	if GetSpellBonusHealing then s.heal = num(GetSpellBonusHealing()) end
+	if GetSpellCritChance then s.crit = num(GetSpellCritChance(2)) end
+	return s
+end
+
+local lastEnd -- { at = time(), mana = amount } of the previous fight
+
 local function xpNow()
 	local xp, max = Safe(UnitXP and UnitXP("player"), nil), Safe(UnitXPMax and UnitXPMax("player"), nil)
 	if type(xp) == "number" and type(max) == "number" and max > 0 then return xp, max end
@@ -147,6 +270,8 @@ local function sample()
 	if not fight then return end
 	pcall(noteHealth)
 	pcall(noteTarget)
+	pcall(noteMana)
+	pcall(noteParty)
 	local v = readInto(fight.live, mySource("damage") or mine(current("damage")))
 	readInto(fight.liveHeal, mySource("healing"))
 	if v then
@@ -209,12 +334,25 @@ end
 -- Your own casts are not hidden: they give the timeline its moments.
 -- { t = seconds into the fight, id = spellID, d = channel seconds }
 local lastCast -- the cast just before combat (the pull) belongs to the fight
-local function onCast(id, channel)
+local sentTo, sentCount = {}, 0 -- castGUID -> unit the cast went to
+
+local function onSent(target, guid)
+	guid = Safe(guid, nil)
+	if type(guid) ~= "string" then return end
+	if sentCount > 50 then sentTo, sentCount = {}, 0 end
+	sentTo[guid] = unitByName(target)
+	sentCount = sentCount + 1
+end
+
+local function onCast(id, channel, guid)
 	id = Safe(id, nil)
 	if type(id) ~= "number" then return end
+	guid = Safe(guid, nil)
+	local on = guid and sentTo[guid]
+	if guid then sentTo[guid] = nil end
 	local now = GetTime()
 	if not fight then
-		lastCast = { at = now, id = id }
+		lastCast = { at = now, id = id, on = on, m = manaCost(id) }
 		return
 	end
 	local casts = fight.casts
@@ -229,7 +367,16 @@ local function onCast(id, channel)
 		end
 		if prev.channel then return end
 	end
-	casts[#casts + 1] = { t = math.floor(t * 10 + 0.5) / 10, id = id, channel = channel and now or nil }
+	casts[#casts + 1] = { t = math.floor(t * 10 + 0.5) / 10, id = id, channel = channel and now or nil,
+		on = on, m = manaCost(id) }
+end
+
+-- a cast you broke off (moving, Escape) or that was interrupted
+local function onInterrupted(id)
+	id = Safe(id, nil)
+	if not (fight and type(id) == "number") then return end
+	if #fight.broken >= 100 then return end
+	fight.broken[#fight.broken + 1] = { t = math.floor((GetTime() - fight.t0) * 10 + 0.5) / 10, id = id }
 end
 
 local function channelStop()
@@ -275,11 +422,42 @@ local function start()
 		casts = {},
 		live = { n = 0, totals = {}, spells = {} },
 		liveHeal = { n = 0, totals = {}, spells = {} },
+		manaTl = {}, broken = {},
 	}
+	local f = fight
+	f.mana0, f.manaMax = manaNow()
+	f.manaMin = f.mana0
+	if lastEnd then
+		f.rest = time() - lastEnd.at -- seconds since the previous fight ended
+		f.manaPrevEnd = lastEnd.mana
+	end
+	local ok, party = pcall(partySnapshot)
+	if ok then f.party = party end
+	local ok2, stats = pcall(myStats)
+	if ok2 then f.stats = stats end
 	pcall(noteTarget)
-	if lastCast and now - lastCast.at < 2.5 then fight.casts[1] = { t = 0, id = lastCast.id } end
+	if lastCast and now - lastCast.at < 2.5 then
+		fight.casts[1] = { t = 0, id = lastCast.id, on = lastCast.on, m = lastCast.m }
+	end
 	lastCast = nil
 	H.ticker = H.ticker or C_Timer.NewTicker(1, function() pcall(sample) end)
+end
+
+-- every other readable number or flag of an entry (overhealing, absorbed, ...
+-- when the client gives them), for the analysis afterwards
+local SKIP = { spellID = true, totalAmount = true, name = true, classFilename = true, isLocalPlayer = true }
+local function extras(t)
+	local x
+	for k, v in pairs(t) do
+		if type(k) == "string" and not SKIP[k] then
+			v = Safe(v, nil)
+			if type(v) == "number" or type(v) == "boolean" then
+				x = x or {}
+				x[k] = v
+			end
+		end
+	end
+	return x
 end
 
 -- names, classes and amounts of one session, readable after the fight
@@ -291,8 +469,31 @@ local function sources(s)
 			local total = Safe(src.totalAmount, nil)
 			local name = Safe(src.name, nil)
 			if type(total) == "number" and type(name) == "string" then
+				local okx, x = pcall(extras, src)
 				out[#out + 1] = { name = name, class = Safe(src.classFilename, nil), total = total,
-					me = Safe(src.isLocalPlayer, false) == true or nil }
+					me = Safe(src.isLocalPlayer, false) == true or nil, x = okx and x or nil }
+			end
+		end
+	end
+	table.sort(out, function(a, b) return a.total > b.total end)
+	return out
+end
+
+-- your spells in one type of the meter (an Enum.DamageMeterType value)
+local function spellsOf(meterType)
+	local out = {}
+	if not (api() and C_DamageMeter.GetCombatSessionSourceFromType and meterType) then return out end
+	local guid = Safe(UnitGUID("player"), nil)
+	if not guid then return out end
+	local ok, s = pcall(C_DamageMeter.GetCombatSessionSourceFromType, Enum.DamageMeterSessionType.Current,
+		meterType, guid)
+	if not (ok and Open(s) and Open(s.combatSpells)) then return out end
+	for _, sp in ipairs(s.combatSpells) do
+		if Open(sp) then
+			local id, total = Safe(sp.spellID, nil), Safe(sp.totalAmount, nil)
+			if type(id) == "number" and type(total) == "number" and total > 0 then
+				local okx, x = pcall(extras, sp)
+				out[#out + 1] = { id = id, total = total, x = okx and x or nil }
 			end
 		end
 	end
@@ -301,22 +502,40 @@ local function sources(s)
 end
 
 local function spells(kind)
-	local out = {}
-	if not (api() and C_DamageMeter.GetCombatSessionSourceFromType) then return out end
-	local guid = Safe(UnitGUID("player"), nil)
-	if not guid then return out end
-	local ok, s = pcall(C_DamageMeter.GetCombatSessionSourceFromType, Enum.DamageMeterSessionType.Current,
-		Enum.DamageMeterType[TYPES[kind]], guid)
-	if not (ok and Open(s) and Open(s.combatSpells)) then return out end
-	for _, sp in ipairs(s.combatSpells) do
-		if Open(sp) then
-			local id, total = Safe(sp.spellID, nil), Safe(sp.totalAmount, nil)
-			if type(id) == "number" and type(total) == "number" and total > 0 then
-				out[#out + 1] = { id = id, total = total }
+	return spellsOf(api() and Enum.DamageMeterType[TYPES[kind]])
+end
+
+-- every type of Blizzard's meter beyond damage and healing: everyone's share
+-- and your spells, e.g. DamageTaken, Absorbs, Dispels, Interrupts, Deaths
+local function extraMeters()
+	if not (api() and type(Enum.DamageMeterType) == "table") then return end
+	local out
+	for key, val in pairs(Enum.DamageMeterType) do
+		if type(key) == "string" and key ~= TYPES.damage and key ~= TYPES.healing
+			and not key:find("Dps") and not key:find("Hps") then
+			local ok, s = pcall(C_DamageMeter.GetCombatSessionFromType, Enum.DamageMeterSessionType.Current, val)
+			if ok and Open(s) then
+				local src = sources(s)
+				local mineSp = spellsOf(val)
+				if #src > 0 or #mineSp > 0 then
+					out = out or {}
+					out[key] = { sources = src, spells = mineSp }
+				end
 			end
 		end
 	end
-	table.sort(out, function(a, b) return a.total > b.total end)
+	return out
+end
+
+-- the meter's types on this client, kept once for the analysis
+function H.MeterTypes()
+	local out = {}
+	if api() and type(Enum.DamageMeterType) == "table" then
+		for key in pairs(Enum.DamageMeterType) do
+			if type(key) == "string" then out[#out + 1] = key end
+		end
+		table.sort(out)
+	end
 	return out
 end
 
@@ -346,7 +565,24 @@ local function finish()
 	if not f then return end
 	local dmg, heal = current("damage"), current("healing")
 	local dur = dmg and Safe(dmg.durationSeconds, nil)
+	local manaEnd = manaNow()
+	lastEnd = { at = time(), mana = manaEnd }
 	if type(dur) ~= "number" or dur < 3 then return end -- a stray hit is not a fight
+	f.manaEnd = manaEnd
+	if manaEnd and (not f.manaMin or manaEnd < f.manaMin) then f.manaMin = manaEnd end
+	local okm, meters = pcall(extraMeters)
+	if okm then f.meters = meters end
+	if f.party then
+		for u, e in pairs(f.party) do
+			if exists(u) then
+				e.hpEnd, e.mpEnd = unitHp(u), unitMp(u)
+				if UnitIsDeadOrGhost and Safe(UnitIsDeadOrGhost(u), false) == true and not e.died then
+					e.died = #e.hp + 1
+				end
+			end
+		end
+	end
+	if #f.broken == 0 then f.broken = nil end
 	f.duration = dur
 	f.damage = sources(dmg)
 	f.healing = sources(heal)
@@ -378,7 +614,10 @@ local function finish()
 	list[#list + 1] = f
 	while #list > DoA.char.stats.keep do table.remove(list, 1) end
 	-- the per-spell timeline is big: keep it for the last 30 fights
-	for i = 1, #list - 30 do list[i].stack, list[i].healStack = nil, nil end
+	for i = 1, #list - 30 do
+		list[i].stack, list[i].healStack = nil, nil
+		for _, e in pairs(list[i].party or {}) do e.hp, e.mp = nil, nil end
+	end
 	DoA:Fire("FIGHT", f)
 end
 
@@ -505,7 +744,11 @@ end
 
 function H:OnEnable()
 	DoA:On("PLAYER_REGEN_DISABLED", function() pcall(start) end)
-	DoA:On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, id) if unit == "player" then pcall(onCast, id) end end)
+	DoA:On("UNIT_SPELLCAST_SENT", function(_, unit, target, guid) if unit == "player" then pcall(onSent, target, guid) end end)
+	DoA:On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, guid, id) if unit == "player" then pcall(onCast, id, nil, guid) end end)
+	DoA:On("UNIT_SPELLCAST_INTERRUPTED", function(_, unit, _, id) if unit == "player" then pcall(onInterrupted, id) end end)
+	local ok, types = pcall(H.MeterTypes)
+	if ok and DoA.char then DoA.char.meterTypes = types end
 	DoA:On("UNIT_SPELLCAST_CHANNEL_START", function(_, unit, _, id) if unit == "player" then pcall(onCast, id, true) end end)
 	DoA:On("UNIT_SPELLCAST_CHANNEL_STOP", function(_, unit) if unit == "player" then pcall(channelStop) end end)
 	-- Blizzard's meter settles a moment after the fight
