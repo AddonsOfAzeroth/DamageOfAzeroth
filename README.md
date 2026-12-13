@@ -17,6 +17,7 @@ Works on its own, and matches Casters of Azeroth, Roads of Azeroth and Scrum of 
 - `/doa`: statistics
 - `/doa meter`: meter on or off
 - `/doa unlock` / `/doa lock`: move the frames
+- `/azeroth unlock` / `/azeroth lock`: without Casters of Azeroth, unlock or lock the frames of all Addons of Azeroth at once (the unlock above does the same then). Not in combat, not saved: after `/reload` everything is locked again. With Casters loaded, Casters' own lock applies, and `/azeroth unlock` unlocks that one.
 - `/doa check`: what this client allows
 
 ## Rules it keeps
